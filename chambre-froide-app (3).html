@@ -1,0 +1,627 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+<title>Chambre Froide — Martingale</title>
+<link rel="icon" href="data:," />
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script crossorigin src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.24.7/babel.min.js"></script>
+<style>
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    background:
+      radial-gradient(circle at 15% 10%, rgba(143,227,238,0.05) 0%, transparent 40%),
+      radial-gradient(circle at 85% 90%, rgba(255,107,129,0.04) 0%, transparent 40%),
+      radial-gradient(ellipse at top, #0d1a26 0%, #05090f 70%);
+    color: #eaf4f6;
+    font-family: ui-sans-serif, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    min-height: 100vh;
+  }
+  @keyframes drift {
+    0% { transform: translateY(0px) rotate(0deg); opacity: 0.55; }
+    50% { transform: translateY(-6px) rotate(-4deg); opacity: 0.9; }
+    100% { transform: translateY(0px) rotate(0deg); opacity: 0.55; }
+  }
+  .frost-icon { display: inline-block; animation: drift 4s ease-in-out infinite; }
+  .mono { font-family: ui-monospace, 'SF Mono', 'Cascadia Code', Menlo, monospace; }
+  .cf-btn {
+    border-radius: 10px;
+    border: 1px solid rgba(143,227,238,0.25);
+    background: rgba(143,227,238,0.06);
+    color: #eaf4f6;
+    padding: 10px 16px;
+    font-size: 14px;
+    cursor: pointer;
+    transition: all 0.15s ease;
+  }
+  .cf-btn:hover { background: rgba(143,227,238,0.14); border-color: rgba(143,227,238,0.5); }
+  .cf-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+  .cf-input {
+    background: rgba(255,255,255,0.04);
+    border: 1px solid rgba(143,227,238,0.2);
+    border-radius: 8px;
+    color: #eaf4f6;
+    padding: 8px 10px;
+    font-size: 14px;
+    width: 100%;
+  }
+  table { border-collapse: collapse; width: 100%; }
+  th, td { text-align: left; padding: 8px 10px; font-size: 13px; }
+  th { color: #7a94a0; font-weight: 500; text-transform: uppercase; letter-spacing: 0.05em; font-size: 11px; border-bottom: 1px solid rgba(143,227,238,0.15); }
+  tr:not(:last-child) td { border-bottom: 1px solid rgba(255,255,255,0.05); }
+  .card-frame { position: relative; overflow: hidden; }
+  .card-frame::before, .card-frame::after {
+    content: '';
+    position: absolute;
+    width: 14px;
+    height: 14px;
+    border: 1.5px solid rgba(143,227,238,0.35);
+  }
+  .card-frame::before { top: 8px; left: 8px; border-right: none; border-bottom: none; }
+  .card-frame::after { bottom: 8px; right: 8px; border-left: none; border-top: none; }
+  .suit-badge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 22px;
+    height: 22px;
+    border-radius: 5px;
+    font-size: 14px;
+    background: rgba(255,255,255,0.05);
+  }
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useMemo } = React;
+const STORAGE_KEY = "chambre-froide-martingale-v5";
+const MAX_RATTRAPAGE = 9;
+const MG_DEFAULTS = { capitalInitial: 20000, cote: 1.9, mgBaseStake: 400, mgMultiplier: 2, mgMaxSteps: 5 };
+
+const SUITS = ["♠", "♥", "♦", "♣"];
+const SUIT_COLOR = { "♠": "#eaf4f6", "♣": "#eaf4f6", "♥": "#ff6b81", "♦": "#ff6b81" };
+
+function fmt(n) { return Math.round(n).toLocaleString("fr-FR"); }
+function clamp(n, min, max) { return Math.min(max, Math.max(min, n)); }
+
+function Sparkline({ data, baseline }) {
+  if (data.length < 2) return null;
+  const w = 680, h = 130, pad = 10;
+  const vals = data.map(d => d.capital);
+  const min = Math.min(...vals, baseline) - 200;
+  const max = Math.max(...vals, baseline) + 200;
+  const x = i => pad + (i / (data.length - 1)) * (w - pad * 2);
+  const y = v => h - pad - ((v - min) / (max - min)) * (h - pad * 2);
+  const points = data.map((d, i) => `${x(i)},${y(d.capital)}`).join(" ");
+  const baseY = y(baseline);
+  return (
+    <svg viewBox={`0 0 ${w} ${h}`} style={{ width: "100%", height: h }}>
+      <defs>
+        <linearGradient id="lineGrad" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stopColor="#8fe3ee" />
+          <stop offset="100%" stopColor="#ff6b81" />
+        </linearGradient>
+      </defs>
+      <line x1={pad} y1={baseY} x2={w - pad} y2={baseY} stroke="#3a5a66" strokeDasharray="4 4" />
+      <polyline points={points} fill="none" stroke="url(#lineGrad)" strokeWidth="2.5" />
+    </svg>
+  );
+}
+
+function StatCard({ label, value, accent, suit }) {
+  return (
+    <div className="card-frame" style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(143,227,238,0.12)", borderRadius: 12, padding: "14px 16px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start" }}>
+        <div style={{ fontSize: 11, color: "#7a94a0", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: 4 }}>{label}</div>
+        {suit && <span className="suit-badge" style={{ color: SUIT_COLOR[suit] }}>{suit}</span>}
+      </div>
+      <div className="mono" style={{ fontSize: 20, fontWeight: 700, color: accent || "#eaf4f6" }}>{value}</div>
+    </div>
+  );
+}
+
+function SuitDivider() {
+  return (
+    <div style={{ display: "flex", justifyContent: "center", gap: 18, margin: "18px 0", opacity: 0.5 }}>
+      {SUITS.map((s, i) => <span key={i} style={{ fontSize: 13, color: SUIT_COLOR[s] }}>{s}</span>)}
+    </div>
+  );
+}
+
+function App() {
+  const [showSettings, setShowSettings] = useState(false);
+  const [mgSettings, setMgSettings] = useState(MG_DEFAULTS);
+  const [mgBets, setMgBets] = useState([]);
+  const [mgStep, setMgStep] = useState(0);
+  const [mgCycleLoss, setMgCycleLoss] = useState(0);
+  const [cycles, setCycles] = useState([]); // { id, outcome: 'win'|'bust', steps, staked, profit }
+  const [cycleStakedSoFar, setCycleStakedSoFar] = useState(0);
+  const [cycleProfitSoFar, setCycleProfitSoFar] = useState(0);
+  const [bustAlert, setBustAlert] = useState(null);
+  const [betCote, setBetCote] = useState(MG_DEFAULTS.cote);
+  const [copyMsg, setCopyMsg] = useState(null);
+  const [showCalc, setShowCalc] = useState(false);
+  const [calcCote, setCalcCote] = useState(1.9);
+  const [calcBaseStake, setCalcBaseStake] = useState(2500);
+  const [calcSteps, setCalcSteps] = useState(6);
+
+  useEffect(() => {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) {
+        const p = JSON.parse(raw);
+        if (p.mgSettings) {
+          const s = { ...MG_DEFAULTS, ...p.mgSettings, mgMaxSteps: clamp(p.mgSettings.mgMaxSteps ?? 5, 1, MAX_RATTRAPAGE) };
+          setMgSettings(s);
+          setBetCote(s.cote);
+        }
+        if (p.mgBets) setMgBets(p.mgBets);
+        if (typeof p.mgStep === "number") setMgStep(p.mgStep);
+        if (typeof p.mgCycleLoss === "number") setMgCycleLoss(p.mgCycleLoss);
+        if (p.cycles) setCycles(p.cycles);
+        if (typeof p.cycleStakedSoFar === "number") setCycleStakedSoFar(p.cycleStakedSoFar);
+        if (typeof p.cycleProfitSoFar === "number") setCycleProfitSoFar(p.cycleProfitSoFar);
+      }
+    } catch (e) {}
+  }, []);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify({
+        mgSettings, mgBets, mgStep, mgCycleLoss, cycles, cycleStakedSoFar, cycleProfitSoFar,
+      }));
+    } catch (e) {}
+  }, [mgSettings, mgBets, mgStep, mgCycleLoss, cycles, cycleStakedSoFar, cycleProfitSoFar]);
+
+  const mgCapital = useMemo(() => mgBets.length === 0 ? mgSettings.capitalInitial : mgBets[mgBets.length - 1].capitalAfter, [mgBets, mgSettings.capitalInitial]);
+  const mgNextStakeRaw = mgSettings.mgBaseStake * Math.pow(mgSettings.mgMultiplier, mgStep);
+  const mgNextStake = Math.max(1, Math.round(mgNextStakeRaw));
+  const mgStepsExhausted = mgStep >= mgSettings.mgMaxSteps;
+  const mgRoi = useMemo(() => ((mgCapital - mgSettings.capitalInitial) / mgSettings.capitalInitial) * 100, [mgCapital, mgSettings.capitalInitial]);
+
+  const streak = useMemo(() => {
+    let s = 0, kind = null;
+    for (let i = mgBets.length - 1; i >= 0; i--) {
+      if (kind === null) { kind = mgBets[i].result; s = 1; }
+      else if (mgBets[i].result === kind) s++;
+      else break;
+    }
+    return { s, kind };
+  }, [mgBets]);
+
+  const maxDrawdown = useMemo(() => {
+    let peak = mgSettings.capitalInitial, dd = 0;
+    for (const b of mgBets) {
+      peak = Math.max(peak, b.capitalAfter);
+      dd = Math.max(dd, ((peak - b.capitalAfter) / peak) * 100);
+    }
+    return dd;
+  }, [mgBets, mgSettings.capitalInitial]);
+
+  const chartData = useMemo(() => {
+    const data = [{ i: 0, capital: mgSettings.capitalInitial }];
+    mgBets.forEach((b, idx) => data.push({ i: idx + 1, capital: b.capitalAfter }));
+    return data;
+  }, [mgBets, mgSettings.capitalInitial]);
+
+  // ---- Calculateur de banque (profit fixe à chaque succès) ----
+  const calcResult = useMemo(() => {
+    const cote = Number(calcCote);
+    const baseStake = Number(calcBaseStake);
+    const steps = clamp(Math.round(Number(calcSteps)) || 1, 1, MAX_RATTRAPAGE);
+    if (!cote || cote <= 1 || !baseStake || baseStake <= 0) return null;
+    const denom = cote - 1;
+    const ratio = cote / denom; // multiplicateur exact pour garder un profit fixe
+    const profit = baseStake * denom;
+    const stakes = [];
+    for (let i = 0; i < steps; i++) {
+      stakes.push(baseStake * Math.pow(ratio, i));
+    }
+    const totalBank = stakes.reduce((a, b) => a + b, 0);
+    return { stakes, totalBank, ratio, steps, cote, profit };
+  }, [calcCote, calcBaseStake, calcSteps]);
+
+  function applyCalcToTracker() {
+    if (!calcResult) return;
+    const stake1 = Math.round(calcResult.stakes[0]);
+    setMgSettings(s => ({
+      ...s,
+      cote: calcResult.cote,
+      mgBaseStake: stake1,
+      mgMultiplier: Number(calcResult.ratio.toFixed(4)),
+      mgMaxSteps: calcResult.steps,
+    }));
+    setBetCote(calcResult.cote);
+    setShowCalc(false);
+    setShowSettings(false);
+  }
+
+  // ---- Cycle-level stats ----
+  const cycleStats = useMemo(() => {
+    const total = cycles.length;
+    const won = cycles.filter(c => c.outcome === "win").length;
+    const bust = total - won;
+    const rate = total > 0 ? (won / total) * 100 : null;
+    const totalProfit = cycles.reduce((sum, c) => sum + c.profit, 0);
+    return { total, won, bust, rate, totalProfit };
+  }, [cycles]);
+
+  // ---- Historique par jour ----
+  const [selectedDay, setSelectedDay] = useState(null);
+
+  const dailyStats = useMemo(() => {
+    const map = new Map();
+    for (const b of mgBets) {
+      const key = b.dateKey || "—";
+      if (!map.has(key)) map.set(key, { date: key, count: 0, profit: 0, wins: 0, losses: 0 });
+      const entry = map.get(key);
+      entry.count += 1;
+      entry.profit += b.profit;
+      if (b.result === "win") entry.wins += 1; else entry.losses += 1;
+    }
+    return Array.from(map.values()).reverse();
+  }, [mgBets]);
+
+  const visibleBets = useMemo(() => {
+    if (!selectedDay) return mgBets;
+    return mgBets.filter(b => (b.dateKey || "—") === selectedDay);
+  }, [mgBets, selectedDay]);
+
+  function recordBet(result) {
+    const mise = mgNextStake;
+    const cote = Number(betCote) || mgSettings.cote;
+    const profit = result === "win" ? mise * (cote - 1) : -mise;
+    const capitalAfter = Math.max(0, mgCapital + profit);
+    const suit = SUITS[mgBets.length % SUITS.length];
+    const now = new Date();
+    const dateKey = now.toLocaleDateString("fr-FR", { year: "numeric", month: "2-digit", day: "2-digit" });
+    const timeLabel = now.toLocaleTimeString("fr-FR", { hour: "2-digit", minute: "2-digit" });
+    setMgBets(prev => [...prev, { id: Date.now(), mise, cote, result, profit, capitalAfter, step: mgStep, suit, dateKey, timeLabel }]);
+
+    const newCycleStaked = cycleStakedSoFar + mise;
+    const newCycleProfit = cycleProfitSoFar + profit;
+
+    if (result === "win") {
+      setCycles(prev => [...prev, { id: Date.now(), outcome: "win", steps: mgStep + 1, staked: newCycleStaked, profit: newCycleProfit }]);
+      setCycleStakedSoFar(0);
+      setCycleProfitSoFar(0);
+      setMgStep(0);
+      setMgCycleLoss(0);
+    } else {
+      const newStep = mgStep + 1;
+      const newLoss = mgCycleLoss + mise;
+      if (newStep >= mgSettings.mgMaxSteps) {
+        setBustAlert(`Cycle arrêté : ${newStep} rattrapages atteints (limite ${mgSettings.mgMaxSteps}), ${fmt(newLoss)} FCFA perdus sur ce cycle. Retour à la mise de départ.`);
+        setCycles(prev => [...prev, { id: Date.now(), outcome: "bust", steps: newStep, staked: newCycleStaked, profit: newCycleProfit }]);
+        setCycleStakedSoFar(0);
+        setCycleProfitSoFar(0);
+        setMgStep(0);
+        setMgCycleLoss(0);
+      } else {
+        setCycleStakedSoFar(newCycleStaked);
+        setCycleProfitSoFar(newCycleProfit);
+        setMgStep(newStep);
+        setMgCycleLoss(newLoss);
+      }
+    }
+  }
+
+  function undoLast() { setMgBets(prev => prev.slice(0, -1)); }
+  function resetAll() {
+    setMgBets([]);
+    setMgSettings(MG_DEFAULTS);
+    setBetCote(MG_DEFAULTS.cote);
+    setMgStep(0);
+    setMgCycleLoss(0);
+    setCycles([]);
+    setCycleStakedSoFar(0);
+    setCycleProfitSoFar(0);
+    setBustAlert(null);
+  }
+
+  function exportCSV() {
+    const header = "Numero,Date,Heure,Rattrapage,Mise,Cote,Resultat,Profit,Capital\n";
+    const rows = mgBets.map((b, idx) =>
+      [idx + 1, b.dateKey || "", b.timeLabel || "", b.step, b.mise, b.cote, b.result === "win" ? "Gagne" : "Perdu", Math.round(b.profit), Math.round(b.capitalAfter)].join(",")
+    ).join("\n");
+    const csv = header + rows;
+    const blob = new Blob([csv], { type: "text/csv;charset=utf-8;" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `chambre-froide-historique-${new Date().toISOString().slice(0,10)}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    setCopyMsg("Fichier CSV téléchargé.");
+    setTimeout(() => setCopyMsg(null), 2500);
+  }
+
+  async function copyCSV() {
+    const header = "Numero,Date,Heure,Rattrapage,Mise,Cote,Resultat,Profit,Capital\n";
+    const rows = mgBets.map((b, idx) =>
+      [idx + 1, b.dateKey || "", b.timeLabel || "", b.step, b.mise, b.cote, b.result === "win" ? "Gagne" : "Perdu", Math.round(b.profit), Math.round(b.capitalAfter)].join(",")
+    ).join("\n");
+    const csv = header + rows;
+    try {
+      await navigator.clipboard.writeText(csv);
+      setCopyMsg("Historique copié dans le presse-papier.");
+    } catch (e) {
+      setCopyMsg("Copie impossible sur ce navigateur — utilise le téléchargement CSV.");
+    }
+    setTimeout(() => setCopyMsg(null), 2500);
+  }
+
+  return (
+    <div style={{ maxWidth: 760, margin: "0 auto", padding: "32px 20px 60px", position: "relative", zIndex: 1 }}>
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 4 }}>
+        <span className="frost-icon" style={{ fontSize: 20 }}>❄️</span>
+        <span style={{ fontSize: 13, letterSpacing: "0.18em", textTransform: "uppercase", color: "#7a94a0" }}>Chambre Froide — Martingale</span>
+        <span style={{ marginLeft: "auto", display: "flex", gap: 6, fontSize: 16 }}>
+          {SUITS.map((s, i) => <span key={i} style={{ color: SUIT_COLOR[s] }}>{s}</span>)}
+        </span>
+      </div>
+      <h1 style={{ fontSize: 40, fontWeight: 800, letterSpacing: "-0.02em", margin: "4px 0 4px", color: "#fff" }}>Table de mise</h1>
+      <div style={{ fontSize: 13, color: "#7a94a0", marginBottom: 20 }}>Gestion stricte du capital — rattrapage limité, jamais au-delà.</div>
+
+      {bustAlert && (
+        <div style={{ background: "rgba(255,107,129,0.1)", border: "1px solid rgba(255,107,129,0.4)", borderRadius: 12, padding: "12px 16px", marginBottom: 16, fontSize: 13, color: "#ffb3c0", display: "flex", justifyContent: "space-between", gap: 12 }}>
+          <span>{bustAlert}</span>
+          <button onClick={() => setBustAlert(null)} style={{ background: "none", border: "none", color: "#ffb3c0", cursor: "pointer", fontSize: 16 }}>×</button>
+        </div>
+      )}
+
+      <div className="card-frame" style={{ background: "linear-gradient(135deg, rgba(143,227,238,0.08), rgba(255,107,129,0.05))", border: "1px solid rgba(143,227,238,0.18)", borderRadius: 16, padding: "24px 28px", marginBottom: 20, display: "flex", justifyContent: "space-between", flexWrap: "wrap", gap: 16 }}>
+        <div>
+          <div style={{ fontSize: 12, color: "#7a94a0", textTransform: "uppercase", letterSpacing: "0.08em" }}>Capital actuel</div>
+          <div className="mono" style={{ fontSize: 34, fontWeight: 700, color: "#fff" }}>{fmt(mgCapital)} <span style={{ fontSize: 16, color: "#7a94a0" }}>FCFA</span></div>
+          <div style={{ fontSize: 13, marginTop: 4, color: mgRoi >= 0 ? "#5fd9a0" : "#ff6b81" }}>
+            {mgRoi >= 0 ? "▲" : "▼"} {mgRoi >= 0 ? "+" : ""}{mgRoi.toFixed(1)}% depuis le départ ({fmt(mgSettings.capitalInitial)} FCFA)
+          </div>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <div style={{ fontSize: 12, color: "#7a94a0", textTransform: "uppercase", letterSpacing: "0.08em" }}>Mise (rattrapage {mgStep}/{mgSettings.mgMaxSteps})</div>
+          <div className="mono" style={{ fontSize: 34, fontWeight: 700, color: mgStepsExhausted ? "#ff6b81" : "#8fe3ee" }}>{fmt(mgNextStake)}</div>
+        </div>
+      </div>
+
+      {/* Editable cote per bet */}
+      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 20 }}>
+        <label style={{ fontSize: 13, color: "#7a94a0", whiteSpace: "nowrap" }}>Cote de ce pari</label>
+        <input
+          className="cf-input"
+          style={{ maxWidth: 100 }}
+          type="number"
+          step="0.01"
+          value={betCote}
+          onChange={e => setBetCote(e.target.value)}
+        />
+        <span style={{ fontSize: 12, color: "#7a94a0" }}>
+          (par défaut : {mgSettings.cote} — modifiable avant chaque pari si la cote change)
+        </span>
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 12 }}>
+        <StatCard label="Perte cumulée du cycle" value={`${fmt(mgCycleLoss)} FCFA`} suit="♦" />
+        <StatCard label="Rattrapage actuel" value={`${mgStep}/${mgSettings.mgMaxSteps}`} accent={mgStep >= mgSettings.mgMaxSteps - 1 ? "#ff6b81" : undefined} suit="♣" />
+      </div>
+
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, marginBottom: 12 }}>
+        <StatCard label="Paris joués" value={mgBets.length} suit="♠" />
+        <StatCard label="Série actuelle" value={streak.s > 0 ? `${streak.s} ${streak.kind === "win" ? "gains" : "pertes"}` : "—"} accent={streak.kind === "win" ? "#5fd9a0" : streak.kind === "loss" ? "#ff6b81" : undefined} suit="♥" />
+        <StatCard label="Drawdown max" value={`${maxDrawdown.toFixed(1)}%`} accent={maxDrawdown > 15 ? "#ff6b81" : undefined} suit="♠" />
+      </div>
+
+      {/* Multi-cycle stats */}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, marginBottom: 12 }}>
+        <StatCard label="Cycles joués" value={cycleStats.total} suit="♣" />
+        <StatCard
+          label="Taux de réussite (cycles)"
+          value={cycleStats.rate === null ? "—" : `${cycleStats.rate.toFixed(0)}%`}
+          accent={cycleStats.rate !== null ? (cycleStats.rate >= 50 ? "#5fd9a0" : "#ff6b81") : undefined}
+          suit="♥"
+        />
+        <StatCard
+          label="Profit cumulé (cycles)"
+          value={`${cycleStats.totalProfit >= 0 ? "+" : ""}${fmt(cycleStats.totalProfit)} FCFA`}
+          accent={cycleStats.totalProfit >= 0 ? "#5fd9a0" : "#ff6b81"}
+          suit="♦"
+        />
+      </div>
+      <div style={{ fontSize: 11, color: "#7a94a0", marginBottom: 12 }}>
+        {cycleStats.won} cycle(s) terminé(s) par un gain, {cycleStats.bust} cycle(s) arrêté(s) par la limite de rattrapage.
+      </div>
+
+      <SuitDivider />
+
+      {mgBets.length > 0 && (
+        <div className="card-frame" style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(143,227,238,0.12)", borderRadius: 14, padding: "16px 8px 8px", marginBottom: 20 }}>
+          <Sparkline data={chartData} baseline={mgSettings.capitalInitial} />
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 10, marginBottom: 16, flexWrap: "wrap" }}>
+        <button className="cf-btn" style={{ background: "rgba(95,217,160,0.12)", borderColor: "rgba(95,217,160,0.4)", flex: 1, fontWeight: 600 }} onClick={() => recordBet("win")}>♦ Gagné ({fmt(mgNextStake)})</button>
+        <button className="cf-btn" style={{ background: "rgba(255,107,129,0.12)", borderColor: "rgba(255,107,129,0.4)", flex: 1, fontWeight: 600 }} onClick={() => recordBet("loss")}>♠ Perdu ({fmt(mgNextStake)})</button>
+        <button className="cf-btn" onClick={undoLast} disabled={mgBets.length === 0} title="Annuler le dernier pari">↺</button>
+        <button className="cf-btn" onClick={() => setShowCalc(s => !s)} title="Calculateur de banque">🧮</button>
+        <button className="cf-btn" onClick={() => setShowSettings(s => !s)} title="Paramètres">⚙</button>
+      </div>
+
+      {showCalc && (
+        <div className="card-frame" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(143,227,238,0.15)", borderRadius: 14, padding: 20, marginBottom: 24 }}>
+          <div style={{ fontSize: 13, color: "#7a94a0", marginBottom: 4, textTransform: "uppercase", letterSpacing: "0.06em" }}>Calculateur de banque</div>
+          <div style={{ fontSize: 11, color: "#7a94a0", marginBottom: 12 }}>
+            Donne la cote, la mise de départ, et le nombre de rattrapages — l'app calcule la mise exacte de chaque palier, le profit garanti en cas de succès, et la banque totale nécessaire pour tenir le cycle.
+          </div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(3, 1fr)", gap: 12, marginBottom: 14 }}>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Cote</label>
+              <input className="cf-input" type="number" step="0.01" value={calcCote} onChange={e => setCalcCote(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Mise de départ</label>
+              <input className="cf-input" type="number" value={calcBaseStake} onChange={e => setCalcBaseStake(e.target.value)} />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Rattrapages (max {MAX_RATTRAPAGE})</label>
+              <input className="cf-input" type="number" min="1" max={MAX_RATTRAPAGE} value={calcSteps}
+                onChange={e => setCalcSteps(clamp(Math.round(Number(e.target.value)) || 1, 1, MAX_RATTRAPAGE))} />
+            </div>
+          </div>
+
+          {calcResult ? (
+            <>
+              <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: 12, marginBottom: 14 }}>
+                <StatCard label={`Banque pour ${calcResult.steps} rattrapages`} value={`${fmt(calcResult.totalBank)} FCFA`} suit="♦" />
+                <StatCard label="Profit si succès" value={`${fmt(calcResult.profit)} FCFA`} accent="#5fd9a0" suit="♥" />
+              </div>
+              <div style={{ marginBottom: 14 }}>
+                <table>
+                  <thead><tr><th>Palier</th><th>Mise</th></tr></thead>
+                  <tbody>
+                    {calcResult.stakes.map((st, i) => (
+                      <tr key={i}>
+                        <td className="mono" style={{ color: "#7a94a0" }}>{i + 1}</td>
+                        <td className="mono">{fmt(st)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+              <button className="cf-btn" style={{ background: "rgba(143,227,238,0.14)", borderColor: "#8fe3ee" }} onClick={applyCalcToTracker}>
+                Utiliser ce plan dans le tracker
+              </button>
+            </>
+          ) : (
+            <div style={{ fontSize: 12, color: "#ff6b81" }}>Entre une cote supérieure à 1 et un profit positif.</div>
+          )}
+        </div>
+      )}
+
+      <div style={{ display: "flex", gap: 10, marginBottom: 24, flexWrap: "wrap" }}>
+        <button className="cf-btn" onClick={exportCSV} disabled={mgBets.length === 0}>⬇ Télécharger CSV</button>
+        <button className="cf-btn" onClick={copyCSV} disabled={mgBets.length === 0}>⧉ Copier l'historique</button>
+        {copyMsg && <span style={{ fontSize: 12, color: "#5fd9a0", alignSelf: "center" }}>{copyMsg}</span>}
+      </div>
+
+      {showSettings && (
+        <div className="card-frame" style={{ background: "rgba(255,255,255,0.03)", border: "1px solid rgba(143,227,238,0.15)", borderRadius: 14, padding: 20, marginBottom: 24 }}>
+          <div style={{ fontSize: 13, color: "#7a94a0", marginBottom: 12, textTransform: "uppercase", letterSpacing: "0.06em" }}>Paramètres Martingale (mise à jour instantanée)</div>
+          <div style={{ display: "grid", gridTemplateColumns: "repeat(2, 1fr)", gap: 12, marginBottom: 6 }}>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Capital de départ</label>
+              <input className="cf-input" type="number" value={mgSettings.capitalInitial}
+                onChange={e => setMgSettings(s => ({ ...s, capitalInitial: Number(e.target.value) || 0 }))} />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Cote par défaut</label>
+              <input className="cf-input" type="number" step="0.01" value={mgSettings.cote}
+                onChange={e => {
+                  const v = Number(e.target.value) || 0;
+                  setMgSettings(s => ({ ...s, cote: v }));
+                  setBetCote(v);
+                }} />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Mise de départ</label>
+              <input className="cf-input" type="number" value={mgSettings.mgBaseStake}
+                onChange={e => setMgSettings(s => ({ ...s, mgBaseStake: Number(e.target.value) || 0 }))} />
+            </div>
+            <div>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Multiplicateur</label>
+              <input className="cf-input" type="number" step="0.1" value={mgSettings.mgMultiplier}
+                onChange={e => setMgSettings(s => ({ ...s, mgMultiplier: Number(e.target.value) || 1 }))} />
+            </div>
+            <div style={{ gridColumn: "1 / -1" }}>
+              <label style={{ fontSize: 12, color: "#7a94a0" }}>Nombre de rattrapages (max {MAX_RATTRAPAGE})</label>
+              <input className="cf-input" type="number" min="1" max={MAX_RATTRAPAGE} value={mgSettings.mgMaxSteps}
+                onChange={e => setMgSettings(s => ({ ...s, mgMaxSteps: clamp(Number(e.target.value) || 1, 1, MAX_RATTRAPAGE) }))} />
+            </div>
+          </div>
+          <div style={{ display: "flex", gap: 10, marginTop: 10 }}>
+            <button className="cf-btn" style={{ borderColor: "rgba(255,107,129,0.4)" }} onClick={resetAll}>Réinitialiser tout (historique + cycles)</button>
+          </div>
+          <div style={{ fontSize: 11, color: "#7a94a0", marginTop: 10 }}>
+            Le cycle repart automatiquement à la mise de départ dès que la limite de {mgSettings.mgMaxSteps} rattrapage(s) est atteinte (plafond absolu : {MAX_RATTRAPAGE}).
+          </div>
+        </div>
+      )}
+
+      {mgBets.length > 0 && (
+        <div className="card-frame" style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(143,227,238,0.12)", borderRadius: 14, padding: "8px 16px 16px", marginBottom: 20 }}>
+          <div style={{ fontSize: 13, color: "#7a94a0", padding: "12px 0 4px", textTransform: "uppercase", letterSpacing: "0.06em" }}>Historique par jour</div>
+          <div style={{ display: "flex", flexWrap: "wrap", gap: 8, marginBottom: 4 }}>
+            <button
+              className="cf-btn"
+              style={{ padding: "6px 12px", fontSize: 12, background: selectedDay === null ? "rgba(143,227,238,0.2)" : undefined, borderColor: selectedDay === null ? "#8fe3ee" : undefined }}
+              onClick={() => setSelectedDay(null)}
+            >
+              Tous les jours
+            </button>
+            {dailyStats.map(d => (
+              <button
+                key={d.date}
+                className="cf-btn"
+                style={{
+                  padding: "6px 12px",
+                  fontSize: 12,
+                  background: selectedDay === d.date ? "rgba(143,227,238,0.2)" : undefined,
+                  borderColor: selectedDay === d.date ? "#8fe3ee" : (d.profit >= 0 ? "rgba(95,217,160,0.4)" : "rgba(255,107,129,0.4)"),
+                }}
+                onClick={() => setSelectedDay(d.date)}
+              >
+                {d.date} · {d.profit >= 0 ? "+" : ""}{fmt(d.profit)} FCFA ({d.count} pari{d.count > 1 ? "s" : ""})
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {mgBets.length > 0 && (
+        <div className="card-frame" style={{ background: "rgba(255,255,255,0.02)", border: "1px solid rgba(143,227,238,0.12)", borderRadius: 14, padding: "8px 16px 16px" }}>
+          <div style={{ fontSize: 13, color: "#7a94a0", padding: "12px 0 4px", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+            Historique {selectedDay ? `— ${selectedDay}` : ""} ({visibleBets.length})
+          </div>
+          <div style={{ maxHeight: 320, overflowY: "auto" }}>
+            <table>
+              <thead><tr><th></th><th>#</th><th>Date</th><th>Heure</th><th>Rattrap.</th><th>Mise</th><th>Cote</th><th>Résultat</th><th>Profit</th><th>Capital</th></tr></thead>
+              <tbody>
+                {visibleBets.slice().reverse().map((b, idx) => (
+                  <tr key={b.id}>
+                    <td style={{ color: SUIT_COLOR[b.suit || "♠"], fontSize: 14 }}>{b.suit || "♠"}</td>
+                    <td className="mono" style={{ color: "#7a94a0" }}>{visibleBets.length - idx}</td>
+                    <td className="mono" style={{ color: "#7a94a0", fontSize: 11 }}>{b.dateKey || "—"}</td>
+                    <td className="mono" style={{ color: "#7a94a0", fontSize: 11 }}>{b.timeLabel || "—"}</td>
+                    <td className="mono" style={{ color: "#7a94a0" }}>{b.step}</td>
+                    <td className="mono">{fmt(b.mise)}</td>
+                    <td className="mono">{b.cote}</td>
+                    <td style={{ color: b.result === "win" ? "#5fd9a0" : "#ff6b81", fontWeight: 600 }}>{b.result === "win" ? "Gagné" : "Perdu"}</td>
+                    <td className="mono" style={{ color: b.profit >= 0 ? "#5fd9a0" : "#ff6b81" }}>{b.profit >= 0 ? "+" : ""}{fmt(b.profit)}</td>
+                    <td className="mono" style={{ fontWeight: 600 }}>{fmt(b.capitalAfter)}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        </div>
+      )}
+
+      {mgBets.length === 0 && (
+        <div style={{ textAlign: "center", padding: "40px 20px", color: "#7a94a0", fontSize: 14 }}>
+          Aucun pari enregistré. Clique sur "Gagné" ou "Perdu" après chaque pari.
+        </div>
+      )}
+    </div>
+  );
+}
+
+ReactDOM.createRoot(document.getElementById("root")).render(<App />);
+</script>
+</body>
+</html>
